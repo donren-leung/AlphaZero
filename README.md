@@ -128,20 +128,22 @@ ladder_args=(
     --checkpoint-dir "${checkpoint_dirs[0]}"
     --openings output/tools/eco.pgn
     --stockfish output/tools/stockfish/stockfish-ubuntu-x86-64-avx2
-    --output output/pilot
 )
 
-python -m alphazero.ladder.arena run "${ladder_args[@]}" --pilot
-python -m alphazero.ladder.arena run "${ladder_args[@]}" --status
-python -m alphazero.ladder.arena run "${ladder_args[@]}"
-python -m alphazero.ladder.arena report --output output/pilot --bayeselo output/tools/BayesElo/bayeselo
+python -m alphazero.ladder.arena run "${ladder_args[@]}" --output output/pilot-200 --pilot --visits 200
+python -m alphazero.ladder.arena report --output output/pilot-200 --bayeselo output/tools/BayesElo/bayeselo
+
+python -m alphazero.ladder.arena run "${ladder_args[@]}" --output output/ladder-800 --status
+python -m alphazero.ladder.arena run "${ladder_args[@]}" --output output/ladder-800
+python -m alphazero.ladder.arena report --output output/ladder-800 --bayeselo output/tools/BayesElo/bayeselo
 ```
 
 The default schedule has 50 sampled opening lines, reversed colors, 800 child
 visits per checkpoint move, and Stockfish UCI_Elo settings of 1800 and 2200.
 Each Stockfish move gets 250 ms on one thread with 16 MiB hash. The four-game
-pilot uses the first opening and the latest selected checkpoint. Its results
-count toward the full schedule. A restart replays only unfinished games. Use
+pilot uses the first opening and the latest selected checkpoint. The shorter
+200-visit pilot has its own report. A pilot at the full 800-visit budget in
+the ladder directory counts toward that schedule. A restart replays only unfinished games. Use
 `--elos 1800 2200 1400` to add a third opponent. Use a fresh output directory
 when changing the openings, checkpoint identities, search budget, or engine binary.
 
