@@ -112,3 +112,42 @@ Finally the true elegance of AlphaZero emerges. As DeepMind described it, this u
 5. **Ruoss, A., Delétang, G., et al. (2024).** [Amortized Planning with Large-Scale Transformers: A Case Study on Chess](https://arxiv.org/abs/2402.04494). *arXiv:2402.04494*.
 
 6. **Bhaskar, A., Cheng, J., & Chen, D. (2026).** [Language Models that Play Chess and Explain Their Moves](https://arxiv.org/abs/2610.03695). *arXiv:2610.03695*.
+
+### Offline chess checkpoint ladder
+
+Run from the repository root using the project environment, with the `pgn` extra
+and Matplotlib installed. The ladder also needs the [DeepMind ECO opening PGN](https://storage.googleapis.com/searchless_chess/data/eco_openings.pgn),
+a local [Stockfish executable](https://github.com/official-stockfish/Stockfish/releases/tag/sf_17.1),
+and [BayesElo](https://www.remi-coulom.fr/Bayesian-Elo/) for reporting.
+
+```bash
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+export CUDA_VISIBLE_DEVICES=GPU-e8397424-6e0e-786a-a29b-aac2e065a453
+checkpoint_dirs=(../AlphaZero/artifacts/chess_r800_p1_gw34_gpw512_b256*/)
+ladder_args=(
+    --checkpoint-dir "${checkpoint_dirs[0]}"
+    --openings output/tools/eco.pgn
+    --stockfish output/tools/stockfish/stockfish-ubuntu-x86-64-avx2
+    --output output/pilot
+)
+
+python -m alphazero.ladder.arena run "${ladder_args[@]}" --pilot
+python -m alphazero.ladder.arena run "${ladder_args[@]}" --status
+python -m alphazero.ladder.arena run "${ladder_args[@]}"
+python -m alphazero.ladder.arena report --output output/pilot --bayeselo output/tools/BayesElo/bayeselo
+```
+
+The default schedule has 50 sampled opening lines, reversed colors, 800 child
+visits per checkpoint move, and Stockfish UCI_Elo settings of 1800 and 2200.
+Each Stockfish move gets 250 ms on one thread with 16 MiB hash. The four-game
+pilot uses the first opening and the latest selected checkpoint. Its results
+count toward the full schedule. A restart replays only unfinished games. Use
+`--elos 1800 2200 1400` to add a third opponent. Use a fresh output directory
+when changing the openings, checkpoint identities, search budget, or engine binary.
+
+The report exports all completed games in `games.pgn`. Its matchup table and
+ratings use complete color pairs. Ratings are relative to the earliest
+participating checkpoint (036 for the pilot, 027 for the full run). The 95%
+intervals resample distinct openings with both colors together; a single-opening
+pilot has no interval. Stockfish lines show fitted tournament ratings under the
+specified time budget. Run the report between invocations of the game runner.
