@@ -256,21 +256,7 @@ class MCTS_Instance(Generic[GameStateT, MoveT]):
 
     def dispose(self, kept_child: Node | None=None) -> None:
         """Release this tree except for child identified by chosen_action"""
-        if kept_child is not None:
-            if not any(child is kept_child for child in self.root.children):
-                raise ValueError("kept_child must be a direct child of root")
-            kept_child._root_stat_visits    = kept_child.visits
-            kept_child._root_stat_value_sum = kept_child.value_sum
-
-            # Remove the kept child from root's children so it won't be cleared
-            assert kept_child.parent_index is not None
-            self.root.children[kept_child.parent_index] = None
-
-            kept_child.parent = None
-            kept_child.parent_index = None
-            kept_child.parent_move = None
-
-        self.root.clear_subtree()
+        self.root.retain_child(kept_child)
 
     def get_child_by_action(self, action: int) -> Node:
         # Find the child node corresponding to the chosen action
@@ -415,6 +401,24 @@ class Node(Generic[GameStateT, MoveT]):
 
         self.children = [None] * K
         self.network_value = value
+
+    def retain_child(self, kept_child: Node | None) -> None:
+        """Detach the played branch, preserving its edge stats as root stats."""
+        if kept_child is not None:
+            if not any(child is kept_child for child in self.children):
+                raise ValueError("kept_child must be a direct child of root")
+            kept_child._root_stat_visits    = kept_child.visits
+            kept_child._root_stat_value_sum = kept_child.value_sum
+
+            # Remove the kept child from root's children so it won't be cleared
+            assert kept_child.parent_index is not None
+            self.children[kept_child.parent_index] = None
+
+            kept_child.parent = None
+            kept_child.parent_index = None
+            kept_child.parent_move = None
+
+        self.clear_subtree()
 
     def clear_subtree(self) -> None:
         pending: list[Node[GameStateT, MoveT]] = [self]

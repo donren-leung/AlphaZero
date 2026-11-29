@@ -153,3 +153,62 @@ participating checkpoint (036 for the pilot, 027 for the full run). The 95%
 intervals resample distinct openings with both colors together; a single-opening
 pilot has no interval. Stockfish lines show fitted tournament ratings under the
 specified time budget. Run the report between invocations of the game runner.
+
+### Multi-run ladder with subtree reuse
+
+For the nine-checkpoint tournament, use the migration environment and the pinned
+Stockfish 17.1 AVX2 binary from the preceding example. Run these commands from
+the ladder worktree.
+
+```bash
+py=../AlphaZero-bulletchess/.venv/bin/python
+export PYTHONPATH="$PWD/src"
+export CUDA_VISIBLE_DEVICES=GPU-e8397424-6e0e-786a-a29b-aac2e065a453
+artifacts=../AlphaZero/artifacts
+early="$artifacts/chess_r400_p1_gw34_gpw1024_b128_e2_resume_chess_r200_p1_gw35_gpw1024_b128_e2_resume_chess_r200_p1_gw35_gpw1024_b64_e4_resume_chess_r40_p4_gw32_gpw256_b128_e4_model_000_model_003_model_011"
+middle="$artifacts/chess_r400_p1_gw34_gpw512_b128_e2_slim_se_resnet_resume_chess_slim_se_from_iter017_model_017"
+recent="$artifacts/chess_r800_p1_gw34_gpw512_b256_e1_slim_se_resnet_resume_chess_r400_p1_gw34_gpw512_b128_e2_slim_se_resnet_resume_chess_slim_se_from_iter017_model_017_model_026"
+ladder=(
+  --checkpoint-group early "$early" 14 17
+  --checkpoint-group middle "$middle" 20 23 26
+  --checkpoint-group recent "$recent" 29 32 35 38
+  --stockfish-against recent --elos 1800 2200 --stockfish-limit skill-depth
+  --stockfish output/tools/stockfish/stockfish-ubuntu-x86-64-avx2
+  --openings output/tools/eco.pgn
+  --search-workers 6 --stockfish-workers 8 --batch-games 4400 --gpu-batch-size 512
+)
+"$py" -m alphazero.ladder.arena run "${ladder[@]}" --pilot --visits 10 --output output/threaded-10
+"$py" -m alphazero.ladder.arena report --output output/threaded-10 --bayeselo output/tools/BayesElo/bayeselo
+```
+
+The quick pilot plays six games on one opening. It covers the earliest and
+latest checkpoints head-to-head and the latest selected checkpoint against both
+Stockfish settings, each with colors reversed. To validate thread admission,
+GPU routing and memory, run a single checkpoint move per scheduled game in a
+separate output directory. The capacity check writes metrics and zero PGNs.
+
+```bash
+"$py" -m alphazero.ladder.arena run "${ladder[@]}" --capacity-check --visits 10 --output output/threaded-capacity-10
+```
+
+The GPU collector waits up to 50 ms for a partial checkpoint batch (5 ms for
+fewer than 32 active slots). Tune this with `--gpu-batch-wait-ms`.
+
+The rated tournament has 3,600 checkpoint games and 800 Stockfish games. Start
+it separately when ready. A player retains its own subtree along the actual
+moves and tops up to 800 child visits. Stockfish uses selection depths 4 and 6
+for UCI_Elo 1800 and 2200. For a fixed-time comparison use a separate output
+directory and `--stockfish-limit movetime --stockfish-ms 5000`.
+
+```bash
+"$py" -m alphazero.ladder.arena run "${ladder[@]}" --visits 800 --output output/nine-checkpoints-800
+```
+
+Read progress during play. Status reports saved games, completed checkpoint
+moves, actual model batch sizes, Stockfish occupancy and memory. Repeating the
+run command resumes missing PGNs. The single-directory runner retains the
+original fresh-root and per-game-engine protocol for existing tournaments.
+
+```bash
+"$py" -m alphazero.ladder.arena status --output output/nine-checkpoints-800
+```

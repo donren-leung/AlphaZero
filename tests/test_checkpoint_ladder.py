@@ -168,3 +168,120 @@ def test_bayeselo_relative_direction_and_block_intervals(tmp_path):
     assert baseline["relative_elo"] == "0" and int(newer["relative_elo"]) > 0
     assert float(newer["lower95"]) < float(newer["upper95"])
     assert newer["opening_pairs"] == "3" and newer["bootstrap_samples"] == "40"
+
+
+def test_group_protocol_and_depths(tmp_path):
+    from alphazero.ladder.workers import allocations
+    (tmp_path / "args.json").write_text('{"game_input_channels":119}')
+    groups = [["early", str(tmp_path), "14", "17"], ["middle", str(tmp_path), "20", "23", "26"],
+              ["recent", str(tmp_path), "29", "32", "35", "38"]]
+    sources, members = arena.group_models(groups)
+    assert sources["early-model_014"][0]["architecture"] == "resnet"
+    manifest = dict(version=2, models=list(sources), elos=[1800, 2200], stockfish_models=members["recent"],
+                    openings=[{}] * 50)
+    jobs = list(arena.schedule(manifest))
+    assert len(set(jobs)) == len(jobs) == 4400
+    assert len(arena.pilot_jobs(manifest)) == 6
+    assert sum(1 for _, a, b in jobs if a.startswith("sf-") or b.startswith("sf-")) == 800
+    assert [arena.skill_depth(e) for e in manifest["elos"]] == [4, 6]
+    partitions = allocations(jobs, 4400, 6)
+    assert sum(cap for _, cap in partitions) == 4400
+    assert len(partitions) == 6
+    assert sum(len(j) for j, slots in partitions) == len(jobs)
+    for part, slots in partitions:
+        assert slots <= 734
+        for game, reverse in zip(part[::2], part[1::2], strict=True):
+            assert reverse == (game[0], game[2], game[1])
+
+
+def test_promote_both_plies_and_top_up():
+    def evaluate_one(owner, request):
+        ids = np.flatnonzero(request.legal_mask).astype(np.uint16)
+        probs = np.zeros(len(ids), dtype=np.float32)
+        probs[0] = 1.0
+        return SparseLegalPolicy(ids, probs, 0.)
+    game = ChessGame()
+    trees = search.GameTrees(9)
+    stats = Counter()
+    first = trees.choose(game, "white", evaluate_one, stats)
+    assert stats["new_rounds"] == 10
+    trees.advance(first)
+    game.make_move(first)
+    reply = trees.choose(game, "black", evaluate_one, Counter())
+    assert trees.roots["white"] is not trees.roots["black"]
+    trees.advance(reply)
+    game.make_move(reply)
+    root = trees.roots["white"]
+    assert int(root.ints[1].sum()) == 7
+    trees.visits = 10
+    stats.clear()
+    trees.choose(game, "white", evaluate_one, stats)
+    assert stats["inherited"] == 7 and stats["new_rounds"] == 3
+    unvisited = next(int(a) for a, c in zip(root.ints[0], root.children) if c is None)
+    trees.advance(unvisited)
+    assert "white" not in trees.roots
+    trees.close()
+
+
+def test_terminal_cache_skips_gpu():
+    game = search.native_game(chess.Board("7k/8/5KQ1/8/8/8/8/8 w - - 0 1"))
+    mate = game.parse_move_str("g6g7")
+    def evaluate_one(owner, request):
+        ids = np.flatnonzero(request.legal_mask).astype(np.uint16)
+        probs = (ids == mate).astype(np.float32)
+        return SparseLegalPolicy(ids, probs, 0.)
+    stats = Counter()
+    trees = search.GameTrees(10)
+    assert trees.choose(game, "a", evaluate_one, stats) == mate
+    assert stats["gpu_requests"] == 1 and stats["terminal_hits"] == 9
+    trees.close()
+
+
+def test_uci_pool_routes_concurrent_games_and_depth(monkeypatch, tmp_path):
+    import asyncio
+    from concurrent.futures import Future
+    from queue import Queue
+    import threading
+    from types import SimpleNamespace
+    from alphazero.ladder.workers import FishPool
+
+    # Hold the first eight searches until all eight engines have entered play.
+    gate = threading.Barrier(8, timeout=8)
+    calls = []
+    class Protocol:
+        loop = None
+
+        def play(self, board, limit, game):
+            calls.append((limit.depth, game))
+            gate.wait()
+            return SimpleNamespace(move=chess.Move.from_uci("e2e4"))
+
+    def completed(result, loop):
+        future = Future()
+        future.set_result(result)
+        return future
+    monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", completed)
+
+    class Engine:
+        def __init__(self):
+            self.protocol = Protocol()
+
+        def configure(self, options):
+            assert options["UCI_LimitStrength"] and options["Threads"] == 1
+
+        def close(self):
+            pass
+    monkeypatch.setattr(chess.engine.SimpleEngine, "popen_uci", lambda _: Engine())
+    events, replies = Queue(), [Queue(), Queue()]
+    pool = FishPool(8, tmp_path, {"stockfish_hash_mb": 16, "stockfish_depths": {"1800": 4, "2200": 6}}, events, replies)
+    try:
+        for i in range(16):
+            pool.submit(i % 2, ["sf-1800", "sf-2200"][i % 2], (i, 1), chess.Board())
+        for worker, q in enumerate(replies):
+            rows = [q.get(timeout=12)[0] for _ in range(8)]
+            assert sorted(rows) == [((i, 1), "e2e4") for i in range(worker, 16, 2)]
+        assert events.empty() and pool.peak_busy == 8
+        assert Counter(depth for depth, _ in calls) == {4: 8, 6: 8}
+        assert len({token for _, token in calls}) == 16
+    finally:
+        pool.close()

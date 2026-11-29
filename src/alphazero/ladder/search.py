@@ -1,5 +1,6 @@
 """Chess tournament search with one outstanding leaf per game."""
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Callable
 
 import bulletchess as native
 import chess
@@ -91,3 +92,53 @@ def choose_moves(games: list[ChessGame], owners: list[str], models: dict[str, to
     finally:
         for search in searches:
             search.dispose()
+
+
+class GameTrees:
+    """Retained analysis belongs to one checkpoint in one game."""
+
+    def __init__(self, visits: int):
+        self.visits = visits
+        self.factory: MCTS_Factory[ChessState, native.Move] = MCTS_Factory(visits)
+        self.roots: dict[str, Node] = {}
+
+    def choose(self, game: ChessGame, owner: str, request: Callable[[str, AZ_NodeRequest], SparseLegalPolicy],
+               stats: Counter[str]) -> int:
+        search = self.factory.make_instance(game, root=self.roots.get(owner))
+        root = self.roots[owner] = search.root
+        inherited = int(root.ints[1].sum()) if root.ints is not None else 0
+        stats["inherited"] += inherited
+        rounds = self.visits - inherited + int(root.ints is None)
+        for _ in range(rounds):
+            node, leaf = search.one_round_batch(0)
+            if isinstance(leaf, AZ_NodeRequest):
+                policy = request(owner, leaf)
+                node.expand(policy.legal_actions, policy.probs, policy.value)
+                node.backpropogate(1, policy.value, False, search.game_state)
+                stats["gpu_requests"] += 1
+            else:
+                stats["terminal_hits"] += int(node.value is not None)
+                node.backpropogate(1, leaf.value, True, search.game_state)
+            stats["new_rounds"] += 1
+        assert root.ints is not None
+        ids, counts = root.ints
+        assert int(counts.sum()) == self.visits
+        return int(ids[counts == counts.max()].min())
+
+    def advance(self, action: int) -> None:
+        for owner, root in list(self.roots.items()):
+            child = None
+            if root.ints is not None:
+                indices = np.flatnonzero(root.ints[0] == action)
+                if len(indices):
+                    child = root.children[int(indices[0])]
+            root.retain_child(child)
+            if child is None:
+                del self.roots[owner]
+            else:
+                self.roots[owner] = child
+
+    def close(self) -> None:
+        for root in self.roots.values():
+            root.clear_subtree()
+        self.roots.clear()
